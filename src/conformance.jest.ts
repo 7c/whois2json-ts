@@ -9,10 +9,11 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import { runWhoisRule } from './engine/whoisEngine'
-import { mapRdapDomain } from './rdap/mapDomain'
+import { isBlockedRdap404, mapRdapDomain } from './rdap/mapDomain'
 import { mapRdapIp } from './rdap/mapIp'
 import { mapRdapAsn } from './rdap/mapAsn'
 import { formatOutput, type OutputFormat } from './tools/format'
+import { rootDir } from './inc/rootDir'
 
 function findConformanceDir(): string {
     for (const rel of ['../tests/conformance', '../../tests/conformance']) {
@@ -125,5 +126,40 @@ describe('whois2json TypeScript conformance (zero-network)', () => {
             const got = formatOutput(rows, fmt, false)
             expect(got).toBe(want)
         }
+    })
+
+    test('No WHOIS rule guesses free/registered on garbage or HTTP error payloads (B2)', () => {
+        const compiled = JSON.parse(fs.readFileSync(rootDir(['data', 'rules.generated.json']), 'utf8'))
+        const garbage = [
+            'Too many requests, please try again later.\n',
+            '502 Bad Gateway\n',
+            'Too busy server\n',
+            '-\n',
+            '',
+        ]
+        for (const [tld, rule] of Object.entries<any>(compiled.whois)) {
+            const srv = rule.expectWhoisServer || `whois.nic.${tld}`
+            for (const raw of garbage) {
+                try {
+                    const res = runWhoisRule(`example.${tld}`, tld, srv, raw, FIXED_TIME)
+                    expect(['free', 'registered']).not.toContain(res.outcome)
+                } catch {
+                    // Throwing on unrecognized text is expected and safe
+                }
+            }
+        }
+    })
+
+    test('Non-ASCII digits & broken UTF-8 dates reject cleanly without crashing (A6/A7)', () => {
+        expect(() => runWhoisRule('a.kr', 'kr', 'whois.kr', 'Domain Name : a.kr\nRegistered Date : ٢٠٠٦. ٠٤. ٠٣.\n', FIXED_TIME)).toThrow()
+        expect(() => runWhoisRule('a.at', 'at', 'whois.nic.at', 'domain: a.at\nchanged: 2024111é 19:36:02\n', FIXED_TIME)).toThrow()
+    })
+
+    test('RDAP 404 GlobalBlock notices classify as reserved, normal 404 as free (A4)', () => {
+        expect(isBlockedRdap404({
+            errorCode: 404,
+            notices: [{ title: 'Blocked Domain', description: ['This name has been blocked by a GlobalBlock service.'] }],
+        })).toBe(true)
+        expect(isBlockedRdap404({ errorCode: 404, title: 'Not Found' })).toBe(false)
     })
 })

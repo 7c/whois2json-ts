@@ -72,7 +72,7 @@ export function runWhoisRule(
         case 'reserved': return new WhoisResultReserved(domain, time, raw, tld, whoisServer)
         case 'premium': return new WhoisResultPremium(domain, time, raw, tld, whoisServer)
         case 'invalid': return new WhoisResultInvalid(domain, time, raw, tld, whoisServer)
-        case 'error': return new WhoisResultError(domain, time, raw, tld, whoisServer, det.message ?? 'server error')
+        case 'error': return new WhoisResultError(domain, time, raw, tld, whoisServer, det.message ?? 'server error', undefined, det.errorKind as any)
         case 'registered': return buildRegistered(rule, domain, tld, whoisServer, raw, time, det)
         default: throw new Error(`.${tld}: unhandled outcome "${det.outcome}"`)
     }
@@ -80,16 +80,16 @@ export function runWhoisRule(
 
 /* ----------------------------- detection ----------------------------- */
 
-interface Detected { outcome: string; message?: string; status?: string[] }
+interface Detected { outcome: string; message?: string; errorKind?: string; status?: string[] }
 
 function detect(rule: Dict, raw: string, domain: string, tld: string): Detected {
     for (const step of rule.detect ?? []) {
         if ('default' in step) {
             if (step.default === 'throw') break
-            return { outcome: step.default, message: step.message, status: step.status }
+            return { outcome: step.default, message: step.message, errorKind: step.errorKind, status: step.status }
         }
         if (evalPredicate(step.when, raw, domain)) {
-            return { outcome: step.outcome, message: step.message, status: step.status }
+            return { outcome: step.outcome, message: step.message, errorKind: step.errorKind, status: step.status }
         }
     }
     throw new Error(`.${tld}: unrecognized WHOIS format for ${domain}`)
@@ -328,13 +328,41 @@ function transform(v: string, transforms: string[] = []): string {
     }
     return x
 }
-// MONTHS — for ymd-mon ("2023-Jan-20"); index into the 3-letter month name.
+// MONTHS — for ymd-mon / dmy-mon / en-date (3-letter and full English month names).
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec']
+const MONTH_MAP: Record<string, number> = {
+    jan: 0, january: 0, feb: 1, february: 1, mar: 2, march: 2, apr: 3, april: 3,
+    may: 4, jun: 5, june: 5, jul: 6, july: 6, aug: 7, august: 7,
+    sep: 8, sept: 8, september: 8, oct: 9, october: 9, nov: 10, november: 10, dec: 11, december: 11,
+}
+const NAMED_TZ_MINS: Record<string, number> = {
+    JST: 540, KST: 540, CLST: -180, CLT: -240, EEST: 180, EET: 120,
+    CEST: 120, CET: 60, BRT: -180, MSK: 180, IST: 330,
+}
+
+/** Extract a trailing timezone offset in minutes (+HH:MM, GMT+N, (JST), CLST, ...); 0 when absent. */
+function trailingTzMinutes(tail: string): number {
+    if (!tail) return 0
+    const gmt = tail.match(/(?:GMT|UTC)\s*([+-])([0-9]{1,2})(?::([0-9]{2}))?/i)
+    if (gmt) {
+        const sign = gmt[1] === '-' ? -1 : 1
+        return sign * (+gmt[2] * 60 + +(gmt[3] ?? 0))
+    }
+    const num = tail.match(/([+-])([0-9]{2}):?([0-9]{2})\b/)
+    if (num) {
+        const sign = num[1] === '-' ? -1 : 1
+        return sign * (+num[2] * 60 + +num[3])
+    }
+    const named = tail.match(/\b(JST|KST|CLST|CLT|EEST|EET|CEST|CET|BRT|MSK|IST)\b/i)
+    if (named) return NAMED_TZ_MINS[named[1].toUpperCase()] ?? 0
+    return 0
+}
 
 function dateValue(raw: string, spec: Dict): string | null {
-    if (spec.kv) return kv(raw, spec.kv)
+    const scope = spec.section ? sectionLines(raw, spec.section).join('\n') : raw
+    if (spec.kv) return kv(scope, spec.kv)
     if (spec.regex) {
-        const m = raw.match(new RegExp(spec.regex, 'im'))
+        const m = scope.match(new RegExp(spec.regex, 'im'))
         const v = m && m[1] != null ? m[1].trim() : ''
         return v === '' ? null : v
     }
@@ -346,14 +374,14 @@ function dateField(raw: string, spec: Dict | undefined): Date | null {
     if (v == null) return null
     if (spec.date === 'ymd-mon') {
         // "YYYY-Mon-DD" (.tr "2023-Jan-20.") — UTC midnight.
-        const m = v.match(/^(\d{4})-([A-Za-z]{3})-(\d{2})/)
+        const m = v.match(/^([0-9]{4})-([A-Za-z]{3})-([0-9]{2})/)
         const mo = m ? MONTHS.indexOf(m[2].toLowerCase()) : -1
         if (!m || mo < 0) throw new Error(`invalid ymd-mon date: ${v}`)
         return new Date(Date.UTC(+m[1], mo, +m[3]))
     }
     if (spec.date === 'ymdhms-tz') {
         // "YYYY-MM-DD HH:MM:SS (UTC+8)" (.tw) — shift the named offset to UTC.
-        const m = v.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2}).*\(UTC([+-]?\d{1,2})\)/)
+        const m = v.match(/^([0-9]{4})-([0-9]{2})-([0-9]{2})[ T]([0-9]{2}):([0-9]{2}):([0-9]{2}).*\(UTC([+-]?[0-9]{1,2})\)/)
         if (!m) throw new Error(`invalid ymdhms-tz date: ${v}`)
         const utcMs = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6])
         return new Date(utcMs - +m[7] * 3600_000) // local = UTC + offset ⇒ UTC = local − offset
@@ -363,43 +391,64 @@ function dateField(raw: string, spec: Dict | undefined): Date | null {
         if (isNaN(d.getTime())) throw new Error(`invalid date: ${v}`)
         return d
     }
-    // Explicit-UTC formats (deterministic across timezones, unlike `new Date(localString)`).
+    // Explicit-UTC formats (with optional trailing timezone conversion to UTC).
     if (spec.date === 'ymdhms') {
-        // "YYYY-MM-DD HH:MM:SS" (e.g. .cn) — interpreted as UTC.
-        const m = v.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/)
+        // "YYYY-MM-DD HH:MM:SS[ +03:00|CLST|GMT+0:00]" — UTC (shifts when TZ present).
+        const m = v.match(/^([0-9]{4})-([0-9]{2})-([0-9]{2})[ T]([0-9]{2}):([0-9]{2}):([0-9]{2})(.*)$/)
         if (!m) throw new Error(`invalid ymdhms date: ${v}`)
-        return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]))
+        const tzMin = trailingTzMinutes(m[7])
+        return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) - tzMin * 60_000)
     }
     if (spec.date === 'ymd-compact') {
         // "YYYYMMDD" possibly with a trailing token (.br "20171114 #17711339") — UTC midnight.
-        const m = v.match(/^(\d{4})(\d{2})(\d{2})/)
+        const m = v.match(/^([0-9]{4})([0-9]{2})([0-9]{2})/)
         if (!m) throw new Error(`invalid ymd-compact date: ${v}`)
         return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]))
     }
     if (spec.date === 'ymd-dot') {
         // "YYYY.MM.DD[ HH:MM:SS]" (.pl, .kr "YYYY. MM. DD.") — interpreted as UTC.
-        const m = v.match(/^(\d{4})\.\s*(\d{2})\.\s*(\d{2})(?:[ T](\d{2}):(\d{2}):(\d{2}))?/)
+        const m = v.match(/^([0-9]{4})\.\s*([0-9]{2})\.\s*([0-9]{2})(?:[ T]([0-9]{2}):([0-9]{2}):([0-9]{2}))?/)
         if (!m) throw new Error(`invalid ymd-dot date: ${v}`)
         return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] ?? 0), +(m[5] ?? 0), +(m[6] ?? 0)))
     }
     if (spec.date === 'dmy') {
-        // "DD/MM/YYYY", "DD.MM.YYYY", "DD-MM-YYYY" (+ optional HH:MM:SS) — UTC.
-        const m = v.match(/^(\d{2})[./-](\d{2})[./-](\d{4})(?:[ T](\d{2}):(\d{2}):(\d{2}))?/)
+        // "DD/MM/YYYY", "DD.MM.YYYY", "DD-MM-YYYY" (+ optional HH:MM:SS + optional TZ).
+        const m = v.match(/^([0-9]{2})[./-]([0-9]{2})[./-]([0-9]{4})(?:[ T]([0-9]{2}):([0-9]{2}):([0-9]{2}))?(.*)$/)
         if (!m) throw new Error(`invalid dmy date: ${v}`)
-        return new Date(Date.UTC(+m[3], +m[2] - 1, +m[1], +(m[4] ?? 0), +(m[5] ?? 0), +(m[6] ?? 0)))
+        const tzMin = m[4] ? trailingTzMinutes(m[7]) : 0
+        return new Date(Date.UTC(+m[3], +m[2] - 1, +m[1], +(m[4] ?? 0), +(m[5] ?? 0), +(m[6] ?? 0)) - tzMin * 60_000)
     }
     if (spec.date === 'dmy-mon') {
         // "DD-Mon-YYYY[ HH:MM:SS]" (.qa "23-Jun-2026 07:02:45 UTC") — UTC.
-        const m = v.match(/^(\d{1,2})[-\s]([A-Za-z]{3})[-\s](\d{4})(?:[ T](\d{2}):(\d{2}):(\d{2}))?/)
+        const m = v.match(/^([0-9]{1,2})[-\s]([A-Za-z]{3})[-\s]([0-9]{4})(?:[ T]([0-9]{2}):([0-9]{2}):([0-9]{2}))?/)
         const mo = m ? MONTHS.indexOf(m[2].toLowerCase()) : -1
         if (!m || mo < 0) throw new Error(`invalid dmy-mon date: ${v}`)
         return new Date(Date.UTC(+m[3], mo, +m[1], +(m[4] ?? 0), +(m[5] ?? 0), +(m[6] ?? 0)))
     }
     if (spec.date === 'ymd-slash') {
-        // "YYYY/MM/DD[ HH:MM:SS]" (.jp) — UTC.
-        const m = v.match(/^(\d{4})\/(\d{2})\/(\d{2})(?:[ T](\d{2}):(\d{2}):(\d{2}))?/)
+        // "YYYY/MM/DD[ HH:MM:SS][ (JST)]" (.jp) — UTC (shifts when TZ present).
+        const m = v.match(/^([0-9]{4})\/([0-9]{2})\/([0-9]{2})(?:[ T]([0-9]{2}):([0-9]{2}):([0-9]{2}))?(.*)$/)
         if (!m) throw new Error(`invalid ymd-slash date: ${v}`)
-        return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] ?? 0), +(m[5] ?? 0), +(m[6] ?? 0)))
+        const tzMin = m[4] ? trailingTzMinutes(m[7]) : 0
+        return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] ?? 0), +(m[5] ?? 0), +(m[6] ?? 0)) - tzMin * 60_000)
+    }
+    if (spec.date === 'en-date') {
+        // "Tue Dec 12 2000" (.be), "Tue Jan 16 10:31:46 2001" (.kg), "30th April 2003 at 00:00:00.000" (.gg/.je).
+        const m1 = v.match(/^(?:[A-Za-z]{3},?\s+)?([A-Za-z]{3,9})\s+([0-9]{1,2})(?:st|nd|rd|th)?,?\s+(?:([0-9]{2}):([0-9]{2}):([0-9]{2})\s+)?([0-9]{4})/)
+        if (m1) {
+            const mo = MONTH_MAP[m1[1].toLowerCase()]
+            if (mo !== undefined) {
+                return new Date(Date.UTC(+m1[6], mo, +m1[2], +(m1[3] ?? 0), +(m1[4] ?? 0), +(m1[5] ?? 0)))
+            }
+        }
+        const m2 = v.match(/^([0-9]{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]{3,9})\s+([0-9]{4})(?:\s+(?:at\s+)?([0-9]{2}):([0-9]{2}):([0-9]{2}))?/)
+        if (m2) {
+            const mo = MONTH_MAP[m2[2].toLowerCase()]
+            if (mo !== undefined) {
+                return new Date(Date.UTC(+m2[3], mo, +m2[1], +(m2[4] ?? 0), +(m2[5] ?? 0), +(m2[6] ?? 0)))
+            }
+        }
+        throw new Error(`invalid en-date: ${v}`)
     }
     throw new Error(`unsupported date format: ${spec.date}`)
 }

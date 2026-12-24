@@ -16,9 +16,10 @@ import { whoisServerOfTld } from '../inc/whoisServerOfTld'
 import type { WhoisLookupResult } from '../parsers/root'
 import { formatOutput, pickFormat } from './format'
 import { dnsVerify } from './verify'
+import { parseProxy, redactProxy, type ParsedProxy } from '../inc/proxy'
 
 const args = minimist(process.argv.slice(2), {
-    string: ['tld', 'server', 'only', 'concurrency', 'expiring', 'timeout', 'cache', 'cache-ttl'],
+    string: ['tld', 'server', 'only', 'concurrency', 'expiring', 'timeout', 'cache', 'cache-ttl', 'proxy'],
     boolean: [
         'raw', 'help', 'color', 'dry', 'verify', 'stdin', 'stats',
         'json', 'yaml', 'yml', 'xml', 'md', 'markdown', 'text', 'txt',
@@ -99,6 +100,7 @@ ${h('OPTIONS')}
   ${c.flag('--timeout <ms>')} per-query network timeout in ms (default: 15000, range 500..120000)
   ${c.flag('--cache <dir>')} on-disk shared JSON cache dir (reusable across TS/Go/Rust/Python CLIs)
   ${c.flag('--cache-ttl <sec>')} cache TTL in seconds (default: 3600)
+  ${c.flag('--proxy <url>')} route RDAP & WHOIS via socks4/socks4a/socks5/socks5h/http/https proxy
   ${c.flag('--stats')}       print a 1-line colored batch summary to stderr
   ${c.flag('--json')}        output JSON, pretty-printed (default)
   ${c.flag('--compact|-c')}  output JSON, single line (minified)
@@ -185,22 +187,28 @@ async function lookupOne(
     whois: Whois,
     input: string,
     server?: ServerOverride,
+    proxy?: ParsedProxy | null,
+    timeout?: number,
 ): Promise<WhoisLookupResult> {
     const host = hostFromQuery(input) // accept URLs/paths; parseDomain reduces to the registrable domain
     const type = getQueryType(host) // domain | ip | autnum | nameserver | entity | help
     const time = new Date()
     // For IP/ASN only an RDAP server makes sense; a WHOIS host is ignored.
-    const rdapBase = server?.kind === 'rdap' ? { baseUrl: server.uri } : {}
+    const rdapOpts = {
+        ...(server?.kind === 'rdap' ? { baseUrl: server.uri } : {}),
+        ...(proxy ? { proxy } : {}),
+        ...(timeout ? { timeout } : {}),
+    }
 
-    if (type === 'ip') return rdapIp(host, time, rdapBase)
-    if (type === 'autnum') return rdapAsn(host, time, rdapBase)
+    if (type === 'ip') return rdapIp(host, time, rdapOpts)
+    if (type === 'autnum') return rdapAsn(host, time, rdapOpts)
 
     // Domain. With --server, use exactly that server (no RDAP↔WHOIS fallback).
     if (server) {
         if (server.kind === 'whois') return whois.perform(host, server.uri) // force classic WHOIS at this host
         const parsed = parseDomain(host)
         if (!parsed || !parsed.domain || !parsed.tld) throw new Error(`Invalid domain: ${input}`)
-        return rdapDomain(parsed.domain, parsed.tld, time, { baseUrl: server.uri })
+        return rdapDomain(parsed.domain, parsed.tld, time, { baseUrl: server.uri, proxy: proxy ?? undefined, timeout })
     }
     // Default: RDAP-first via Whois.perform (with WHOIS fallback).
     return whois.perform(host)
@@ -335,6 +343,15 @@ async function main(): Promise<void> {
             process.exit(EXIT.USAGE)
         }
     }
+    let proxyCfg: ParsedProxy | null = null
+    if (args.proxy !== undefined && args.proxy !== '') {
+        try {
+            proxyCfg = parseProxy(String(args.proxy))
+        } catch (err) {
+            console.error(`Invalid --proxy value: ${err instanceof Error ? err.message : String(err)}`)
+            process.exit(EXIT.USAGE)
+        }
+    }
     const onlySet = new Set<string>(
         String(args.only ?? '')
             .split(',')
@@ -368,7 +385,7 @@ async function main(): Promise<void> {
     }
 
     const server = detectServer(args.server)
-    const whois = new Whois()
+    const whois = new Whois({ timeout: timeoutMs, ...(proxyCfg ? { proxy: proxyCfg } : {}) })
     const started = Date.now()
     const streamNdjson = format === 'ndjson'
     const results: Record<string, unknown>[] = new Array(inputs.length)
@@ -382,6 +399,7 @@ async function main(): Promise<void> {
         let rec: Record<string, unknown>
         if (args.dry) {
             rec = planOne(input)
+            if (proxyCfg) rec.proxy = redactProxy(proxyCfg)
         } else {
             const hash = cacheDir ? cacheHash(input, server?.uri ?? '', Boolean(args.raw), Boolean(args.verify)) : ''
             const cached = cacheDir ? cacheRead(cacheDir, hash, cacheTtl) : null
@@ -393,7 +411,7 @@ async function main(): Promise<void> {
                 }
             } else {
                 try {
-                    const result = await withTimeout(lookupOne(whois, input, server), timeoutMs)
+                    const result = await withTimeout(lookupOne(whois, input, server, proxyCfg, timeoutMs), timeoutMs)
                     rec = JSON.parse(JSON.stringify(result)) as Record<string, unknown>
                     if (!args.raw) delete rec.raw
                     if (args.verify && rec.domain && rec.objectType === undefined) {

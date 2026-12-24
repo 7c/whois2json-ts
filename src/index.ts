@@ -8,3 +8,12 @@ export { mapRdapAsn } from "./rdap/mapAsn"
 export { runWhoisRule, hasWhoisRule } from "./engine/whoisEngine"
 export { formatOutput, pickFormat, FORMATS, type OutputFormat } from "./tools/format"
 export { dnsVerify, verdictDns, type VerifyResult } from "./tools/verify"
+export {
+    parseProxy,
+    redactProxy,
+    setProxy,
+    getProxy,
+    connectViaProxy,
+    type ParsedProxy,
+    type ProxyScheme,
+} from "./inc/proxy"

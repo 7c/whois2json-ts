@@ -123,3 +123,35 @@ export function mapRdapDomain(
     result.registrant = toRegistrant(rdap)
     return result
 }
+
+const BLOCKED_404_MARKERS = [
+    'blocked domain',
+    'globalblock',
+    'blocked by',
+    'reserved domain',
+    'domain is reserved',
+    'prohibited string',
+]
+
+/** Inspect an RDAP HTTP 404 JSON body for registry-blocked / reserved notices (e.g. GlobalBlock). */
+export function isBlockedRdap404(body: unknown): boolean {
+    if (!body || typeof body !== 'object') return false
+    const doc = body as Record<string, unknown>
+    const texts: string[] = []
+    if (typeof doc.title === 'string') texts.push(doc.title)
+    if (Array.isArray(doc.description)) {
+        for (const d of doc.description) if (typeof d === 'string') texts.push(d)
+    }
+    if (Array.isArray(doc.notices)) {
+        for (const n of doc.notices) {
+            if (!n || typeof n !== 'object') continue
+            const nm = n as Record<string, unknown>
+            if (typeof nm.title === 'string') texts.push(nm.title)
+            if (Array.isArray(nm.description)) {
+                for (const d of nm.description) if (typeof d === 'string') texts.push(d)
+            }
+        }
+    }
+    const joined = texts.join('\n').toLowerCase()
+    return BLOCKED_404_MARKERS.some((m) => joined.includes(m))
+}

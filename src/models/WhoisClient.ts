@@ -1,7 +1,12 @@
 import debug from 'debug'
 import * as net from 'net';
-// import punycode from 'punycode';
-import { SocksClient, SocksClientOptions } from 'socks';
+import {
+  connectViaProxy,
+  parseProxy,
+  resolveProxy,
+  splitHostPort,
+  type ParsedProxy,
+} from '../inc/proxy';
 
 const dbg = debug('_WhoisClient')
 // dbg.enabled = dbg.enabled || typeof jest !== 'undefined'
@@ -14,8 +19,10 @@ const dbg = debug('_WhoisClient')
 export interface ProxyConfig {
   ipaddress: string;
   port: number;
-  /** SOCKS version (4 or 5). Default = 5 */
+  /** SOCKS version (4 or 5). Default = 5 */
   type?: 4 | 5;
+  username?: string;
+  password?: string;
 }
 
 export interface WhoisServer {
@@ -31,11 +38,11 @@ export interface LookupResult {
 }
 
 export interface LookupOptions {
-  follow: number;          // referral hops (default 2)
-  timeout: number;         // ms (default 60000)
-  proxy?: string | ProxyConfig;
+  follow: number;          // referral hops (default 2)
+  timeout: number;         // ms (default 60000)
+  proxy?: string | ProxyConfig | ParsedProxy;
   encoding?: BufferEncoding;
-  // punycode?: boolean;      // default true
+  // punycode?: boolean;      // default true
   verbose?: boolean;       // include hop trace
   bind?: string;           // localAddress
 }
@@ -102,16 +109,32 @@ export class WhoisClient {
   }
 
   /* --------------------------------------------------------------------- */
-  #buildProxy(proxy?: string | ProxyConfig): ProxyConfig | undefined {
-    if (!proxy) return undefined;
-    if (typeof proxy === 'string') {
-      const [ipaddress, port] = proxy.split(':');
-      return { ipaddress, port: Number(port), type: 5 };
+  #buildProxy(proxy?: string | ProxyConfig | ParsedProxy): ParsedProxy | undefined {
+    if (!proxy) {
+      return resolveProxy(undefined) ?? undefined;
     }
-    return { type: 5, ...proxy };
+    if (typeof proxy === 'string') {
+      if (proxy.includes('://')) return parseProxy(proxy);
+      const { host, port } = splitHostPort(proxy, 1080);
+      return { scheme: 'socks5', host, port, url: `socks5://${host}:${port}` };
+    }
+    if ('scheme' in proxy) return proxy;
+    const scheme = proxy.type === 4 ? 'socks4' : 'socks5';
+    return {
+      scheme,
+      host: proxy.ipaddress,
+      port: proxy.port,
+      username: proxy.username,
+      password: proxy.password,
+      url: `${scheme}://${proxy.ipaddress}:${proxy.port}`,
+    };
   }
 
   #buildServer(s: WhoisServer): WhoisServer {
+    if (s.port === undefined && s.host.includes(':')) {
+      const { host, port } = splitHostPort(s.host, 43);
+      return { port, query: '$addr\r\n', ...s, host };
+    }
     return { port: 43, query: '$addr\r\n', ...s };
   }
 
@@ -145,17 +168,10 @@ export class WhoisClient {
     });
   }
 
-  /** via SOCKS proxy */
-  async #connectViaProxy(server: WhoisServer, proxy: ProxyConfig, timeout: number): Promise<net.Socket> {
-    dbg(`#connectViaProxy(${JSON.stringify(server)}, ${JSON.stringify(proxy)}, ${timeout})`)
-    const info = await SocksClient.createConnection({
-      command: 'connect',
-      destination: { host: server.host, port: server.port ?? 43 },
-      proxy,
-      timeout,
-    } as SocksClientOptions);
-    dbg(`#connectViaProxy(${JSON.stringify(info)})`)
-    return info.socket;
+  /** via SOCKS4/4a/5/5h or HTTP/HTTPS CONNECT proxy */
+  async #connectViaProxy(server: WhoisServer, proxy: ParsedProxy, timeout: number): Promise<net.Socket> {
+    dbg(`#connectViaProxy(${JSON.stringify(server)}, ${proxy.scheme}://${proxy.host}:${proxy.port}, ${timeout})`)
+    return connectViaProxy(proxy, server.host, server.port ?? 43, timeout);
   }
 
   #queryServer(

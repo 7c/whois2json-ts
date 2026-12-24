@@ -20,14 +20,16 @@ import { tldDetails } from 'whoisserver-world'
 import {
     WhoisResult,
     WhoisResultFree,
+    WhoisResultReserved,
     WhoisResultIpNetwork,
     WhoisResultAutnum,
 } from '../parsers/root'
-import { mapRdapDomain } from './mapDomain'
+import { isBlockedRdap404, mapRdapDomain } from './mapDomain'
 import { mapRdapIp } from './mapIp'
 import { mapRdapAsn } from './mapAsn'
 import { getRdapOverride } from './overrides'
-import { classifyRdapError, RdapNotFoundError } from './errors'
+import { classifyRdapError, RdapNotFoundError, RdapTransientError } from './errors'
+import { proxiedHttpGet, resolveProxy, type ParsedProxy } from '../inc/proxy'
 
 export type Scheduler = <T>(host: string, fn: () => Promise<T>) => Promise<T>
 const direct: Scheduler = (_host, fn) => fn()
@@ -36,6 +38,52 @@ export interface RdapRunOptions {
     schedule?: Scheduler
     /** Override the RDAP base URL (e.g. CLI --server), bypassing tld/IANA bootstrap. */
     baseUrl?: string
+    /** Proxy URL or parsed proxy config (socks4, socks4a, socks5, socks5h, http, https). */
+    proxy?: string | ParsedProxy | null
+    /** Network timeout in ms (used when routing via proxy; default 15000). */
+    timeout?: number
+}
+
+async function fetchRdapJson<T>(url: string, proxy: ParsedProxy | null, timeoutMs = 15000): Promise<T> {
+    let lastErr: Error | null = null
+    for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+            let status: number
+            let body: string
+            if (proxy) {
+                const res = await proxiedHttpGet(url, proxy, timeoutMs)
+                status = res.status
+                body = res.body
+            } else {
+                const resp = await fetch(url, {
+                    headers: { Accept: 'application/rdap+json', 'User-Agent': 'whois2json/3' },
+                    signal: AbortSignal.timeout(timeoutMs),
+                })
+                status = resp.status
+                body = await resp.text()
+            }
+            if (status === 404) {
+                const err: any = new Error(`RDAP resource not found: ${url}`)
+                err.status = 404
+                try { err.data = JSON.parse(body) } catch { /* ignore non-JSON 404 */ }
+                throw err
+            }
+            if (status === 429 || status >= 500) {
+                lastErr = new RdapTransientError(url, `HTTP ${status}`)
+                if (attempt === 0) await new Promise((r) => setTimeout(r, 1000))
+                continue
+            }
+            if (status !== 200) {
+                throw new RdapTransientError(url, `HTTP ${status}`)
+            }
+            return JSON.parse(body) as T
+        } catch (err: any) {
+            if (err?.status === 404) throw err
+            lastErr = err instanceof Error ? err : new Error(String(err))
+            if (attempt === 1) throw lastErr
+        }
+    }
+    throw lastErr ?? new Error(`RDAP request failed for ${url}`)
 }
 
 /** The configured RDAP base URL for a TLD, or null when the registry has no RDAP. */
@@ -62,11 +110,15 @@ export async function rdapDomain(
     time: Date,
     opts: RdapRunOptions = {},
 ): Promise<WhoisResult> {
-    const base = opts.baseUrl ?? rdapBaseOfTld(tld) ?? 'rdap'
+    const base = opts.baseUrl ?? rdapBaseOfTld(tld)
+    if (!base) throw classifyRdapError(domain, new Error(`No RDAP server found for TLD: ${tld}`))
     const run = opts.schedule ?? direct
-    const queryOpts = opts.baseUrl ? { baseUrl: opts.baseUrl } : undefined
+    const proxy = resolveProxy(opts.proxy)
+    const url = `${base.replace(/\/+$/, '')}/domain/${domain}`
     try {
-        const rdap = (await run(hostOf(base), () => queryDomain(domain, queryOpts))) as RdapDomain
+        const rdap = (await run(hostOf(base), () =>
+            fetchRdapJson<RdapDomain>(url, proxy, opts.timeout ?? 15000),
+        )) as RdapDomain
         let result = mapRdapDomain(domain, tld, base, rdap, time)
         const override = getRdapOverride(tld)
         if (override) result = override(rdap, result, { domain, tld, rdapServer: base, time })
@@ -75,6 +127,12 @@ export async function rdapDomain(
     } catch (err) {
         const e = classifyRdapError(domain, err)
         if (e instanceof RdapNotFoundError) {
+            const rawData = (err as any)?.data
+            if (isBlockedRdap404(rawData)) {
+                const reserved = new WhoisResultReserved(domain, time, JSON.stringify(rawData), tld, base)
+                reserved.source = 'rdap'
+                return reserved
+            }
             const free = new WhoisResultFree(domain, time, JSON.stringify({ notFound: true }), tld, base)
             free.source = 'rdap'
             return free
@@ -92,7 +150,13 @@ export async function rdapIp(
     const run = opts.schedule ?? direct
     const queryOpts = opts.baseUrl ? { baseUrl: opts.baseUrl } : undefined
     const host = opts.baseUrl ? hostOf(opts.baseUrl) : `ip:${query}`
-    const rdap = (await run(host, () => queryIP(query, queryOpts))) as RdapIpNetwork
+    const proxy = resolveProxy(opts.proxy)
+    const base = (opts.baseUrl ?? 'https://rdap.org').replace(/\/+$/, '')
+    const rdap = (await run(host, () =>
+        proxy
+            ? fetchRdapJson<RdapIpNetwork>(`${base}/ip/${query}`, proxy, opts.timeout ?? 15000)
+            : queryIP(query, queryOpts),
+    )) as RdapIpNetwork
     return mapRdapIp(query, rdap, time)
 }
 
@@ -106,6 +170,12 @@ export async function rdapAsn(
     const num = formatAsn(query)
     const queryOpts = opts.baseUrl ? { baseUrl: opts.baseUrl } : undefined
     const host = opts.baseUrl ? hostOf(opts.baseUrl) : `asn:${num}`
-    const rdap = (await run(host, () => queryASN(num, queryOpts))) as RdapAutnum
+    const proxy = resolveProxy(opts.proxy)
+    const base = (opts.baseUrl ?? 'https://rdap.org').replace(/\/+$/, '')
+    const rdap = (await run(host, () =>
+        proxy
+            ? fetchRdapJson<RdapAutnum>(`${base}/autnum/${num}`, proxy, opts.timeout ?? 15000)
+            : queryASN(num, queryOpts),
+    )) as RdapAutnum
     return mapRdapAsn(query, rdap, time)
 }

@@ -195,6 +195,7 @@ export class WhoisResultInvalid extends WhoisResultBase {
 }
 
 export class WhoisResultError extends WhoisResultBase {
+    public readonly errorKind?: 'caller' | 'registry' | 'domain' | 'unknown';
     constructor(
         domain: string,
         time: Date,
@@ -202,9 +203,11 @@ export class WhoisResultError extends WhoisResultBase {
         tld: string,
         whoisServer: string,
         public readonly error: string,
-        public readonly outcome : WhoisOutcome = WhoisOutcome.Error
+        public readonly outcome : WhoisOutcome = WhoisOutcome.Error,
+        errorKind?: 'caller' | 'registry' | 'domain' | 'unknown',
     ) {
         super(domain, time, raw, tld, whoisServer, outcome);
+        if (errorKind) this.errorKind = errorKind;
     }
 }
 

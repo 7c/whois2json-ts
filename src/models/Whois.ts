@@ -11,15 +11,40 @@ import { WhoisResult } from '../parsers/root'
 import { hasWhoisRule, runWhoisRule } from '../engine/whoisEngine'
 import { rdapBaseOfTld, rdapDomain } from '../rdap/RdapClient'
 import { RdapNoServerError, RdapTransientError } from '../rdap/errors'
+import { parseProxy, splitHostPort, type ParsedProxy } from '../inc/proxy'
 //#endregion
 const dbg = debug('_Whois')
 dbg.enabled = dbg.enabled || typeof jest !== 'undefined'
 
 export class Whois {
     private whoisClient: WhoisClient
+    private proxy?: ParsedProxy
+    private timeout?: number
     constructor(clientOptions: Partial<LookupOptions> = {}) {
         dbg('constructor')
         this.whoisClient = new WhoisClient(clientOptions)
+        this.timeout = clientOptions.timeout
+        if (clientOptions.proxy) {
+            if (typeof clientOptions.proxy === 'string') {
+                if (clientOptions.proxy.includes('://')) this.proxy = parseProxy(clientOptions.proxy)
+                else {
+                    const { host, port } = splitHostPort(clientOptions.proxy, 1080)
+                    this.proxy = { scheme: 'socks5', host, port, url: `socks5://${host}:${port}` }
+                }
+            } else if ('scheme' in clientOptions.proxy) {
+                this.proxy = clientOptions.proxy
+            } else {
+                const scheme = clientOptions.proxy.type === 4 ? 'socks4' : 'socks5'
+                this.proxy = {
+                    scheme,
+                    host: clientOptions.proxy.ipaddress,
+                    port: clientOptions.proxy.port,
+                    username: clientOptions.proxy.username,
+                    password: clientOptions.proxy.password,
+                    url: `${scheme}://${clientOptions.proxy.ipaddress}:${clientOptions.proxy.port}`,
+                }
+            }
+        }
     }
 
     async supports(hostname: string) : Promise<DomainParseResult | false>{
@@ -70,6 +95,6 @@ export class Whois {
 
     /** RDAP-only lookup for a parsed domain. Throws RdapNoServer/Transient on failure. */
     private async performRdap(domain: string, tld: string, time: Date): Promise<WhoisResult> {
-        return rdapDomain(domain, tld, time)
+        return rdapDomain(domain, tld, time, { proxy: this.proxy, timeout: this.timeout })
     }
 }

@@ -7,7 +7,7 @@
 ```bash
 npm install github:7c/whois2json-ts
 # or pin a release tag:
-npm install github:7c/whois2json-ts#v3.5.2
+npm install github:7c/whois2json-ts#v3.6.0
 ```
 
 > Installing from GitHub automatically runs the `prepare` script (`tsc`), producing `dist/` with full TypeScript `.d.ts` declarations.
@@ -17,7 +17,11 @@ npm install github:7c/whois2json-ts#v3.5.2
 ```ts
 import { Whois } from 'whois2json'
 
-const whois = new Whois({ timeout: 10_000 })
+const whois = new Whois({
+    timeout: 10_000,
+    // Optional native proxy (socks4://, socks4a://, socks5://, socks5h://, http://, https://):
+    // proxy: 'socks5://user:pass@127.0.0.1:1080',
+})
 
 // Check if a hostname/URL is supported (reduces to eTLD+1):
 const parsed = await whois.supports('https://www.bbc.co.uk/news')
