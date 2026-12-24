@@ -1,0 +1,129 @@
+/**
+ * Deterministic zero-network conformance test suite for TypeScript.
+ *
+ * Replays ALL shared static fixtures (tests/conformance/{whois,rdap,ip,asn,format})
+ * against the TS WHOIS rule engine, RDAP/IP/ASN mappers, and output formatters.
+ * Works identically inside the monorepo (../tests/conformance) and in the
+ * standalone github.com/7c/whois2json-ts package (./tests/conformance).
+ */
+import * as fs from 'fs'
+import * as path from 'path'
+import { runWhoisRule } from './engine/whoisEngine'
+import { mapRdapDomain } from './rdap/mapDomain'
+import { mapRdapIp } from './rdap/mapIp'
+import { mapRdapAsn } from './rdap/mapAsn'
+import { formatOutput, type OutputFormat } from './tools/format'
+
+function findConformanceDir(): string {
+    for (const rel of ['../tests/conformance', '../../tests/conformance']) {
+        const p = path.resolve(__dirname, rel)
+        if (fs.existsSync(path.join(p, 'whois'))) return p
+    }
+    throw new Error('Could not locate tests/conformance directory')
+}
+
+function canon(v: unknown): string {
+    if (Array.isArray(v)) return '[' + v.map(canon).join(',') + ']'
+    if (v && typeof v === 'object') {
+        const obj = v as Record<string, unknown>
+        return '{' + Object.keys(obj).sort().map((k) => JSON.stringify(k) + ':' + canon(obj[k])).join(',') + '}'
+    }
+    return JSON.stringify(v)
+}
+
+function stripTransient(obj: Record<string, unknown>, keys: string[]): Record<string, unknown> {
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(obj)) {
+        if (keys.includes(k)) continue
+        out[k] = v
+    }
+    return out
+}
+
+const CONF_DIR = findConformanceDir()
+const FIXED_TIME = new Date('2026-01-01T00:00:00.000Z')
+
+describe('whois2json TypeScript conformance (zero-network)', () => {
+    test('WHOIS rule engine matches all curated snapshots', () => {
+        const base = path.join(CONF_DIR, 'whois')
+        const tlds = fs.readdirSync(base).filter((d) => fs.statSync(path.join(base, d)).isDirectory()).sort()
+        let total = 0
+        const failures: string[] = []
+
+        for (const tld of tlds) {
+            const dir = path.join(base, tld)
+            for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.json')).sort()) {
+                const fix = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'))
+                total++
+                let actual: Record<string, unknown>
+                try {
+                    const res = runWhoisRule(fix.domain, tld, fix.whoisServer, fix.raw, FIXED_TIME)
+                    const plain = JSON.parse(JSON.stringify(res)) as Record<string, unknown>
+                    actual = stripTransient(plain, ['time', 'tld', 'whoisServer', 'domain', 'raw', 'source'])
+                } catch {
+                    actual = { threw: true }
+                }
+                if (canon(actual) !== canon(fix.expected)) {
+                    if (failures.length < 15) {
+                        failures.push(`.${tld} ${fix.domain}\n  expected: ${canon(fix.expected)}\n  got:      ${canon(actual)}`)
+                    }
+                }
+            }
+        }
+        expect(total).toBeGreaterThan(0)
+        expect(failures).toEqual([])
+    })
+
+    test('RDAP domain mapper matches all curated snapshots', () => {
+        const base = path.join(CONF_DIR, 'rdap')
+        const tlds = fs.readdirSync(base).filter((d) => fs.statSync(path.join(base, d)).isDirectory()).sort()
+        let total = 0
+        const failures: string[] = []
+
+        for (const tld of tlds) {
+            const dir = path.join(base, tld)
+            for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.json')).sort()) {
+                const fix = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'))
+                total++
+                const res = mapRdapDomain(fix.domain, fix.tld, fix.rdapServer, fix.rdap, FIXED_TIME)
+                const plain = JSON.parse(JSON.stringify(res)) as Record<string, unknown>
+                const actual = stripTransient(plain, ['time', 'tld', 'whoisServer', 'domain', 'raw', 'source'])
+                if (canon(actual) !== canon(fix.expected)) {
+                    if (failures.length < 15) {
+                        failures.push(`.${fix.tld} ${fix.domain}\n  expected: ${canon(fix.expected)}\n  got:      ${canon(actual)}`)
+                    }
+                }
+            }
+        }
+        expect(total).toBeGreaterThan(0)
+        expect(failures).toEqual([])
+    })
+
+    test('RDAP IP and ASN mappers match all curated snapshots', () => {
+        for (const kind of ['ip', 'asn'] as const) {
+            const dir = path.join(CONF_DIR, kind)
+            const files = fs.readdirSync(dir).filter((x) => x.endsWith('.json')).sort()
+            expect(files.length).toBeGreaterThan(0)
+            for (const f of files) {
+                const fix = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'))
+                const res = kind === 'ip'
+                    ? mapRdapIp(fix.query, fix.raw, FIXED_TIME)
+                    : mapRdapAsn(fix.query, fix.raw, FIXED_TIME)
+                const plain = JSON.parse(JSON.stringify(res)) as Record<string, unknown>
+                const actual = stripTransient(plain, ['time', 'raw'])
+                expect(canon(actual)).toBe(canon(fix.expected))
+            }
+        }
+    })
+
+    test('Output formatters match all 8 golden format fixtures', () => {
+        const dir = path.join(CONF_DIR, 'format')
+        const rows = JSON.parse(fs.readFileSync(path.join(dir, 'input.json'), 'utf8'))
+        const fmts: OutputFormat[] = ['json', 'yaml', 'xml', 'md', 'text', 'ndjson', 'compact', 'csv']
+        for (const fmt of fmts) {
+            const want = fs.readFileSync(path.join(dir, `${fmt}.txt`), 'utf8')
+            const got = formatOutput(rows, fmt, false)
+            expect(got).toBe(want)
+        }
+    })
+})

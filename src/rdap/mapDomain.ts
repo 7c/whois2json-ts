@@ -1,0 +1,125 @@
+/**
+ * Generic RDAP domain → WhoisResult mapper.
+ *
+ * RDAP responses are standardized (RFC 7483), so this one mapper covers every
+ * registry. Registry-specific quirks are handled by optional per-TLD overrides
+ * (see overrides.ts), not by forking this logic. "Free" (404) is decided by the
+ * caller via RdapNotFoundError — a present domain object means registered (or
+ * reserved when the registry says so in status).
+ */
+import type { RdapDomain } from 'rdap'
+import {
+    DomainRegistrant,
+    DomainRegistrar,
+    WhoisResult,
+    WhoisResultRegistered,
+    WhoisResultReserved,
+} from '../parsers/root'
+import { cleanNonRedacted } from '../engine/whoisEngine'
+import { mapRdapStatuses } from './status'
+import { findEntityByRole, vcardField, stripScheme, entityName } from './vcard'
+
+/** Pull the date for a given RDAP event action (registration / expiration / last changed). */
+function eventDate(rdap: RdapDomain, action: string): Date | null {
+    const ev = rdap.events?.find((e) => e.eventAction === action)
+    if (!ev?.eventDate) return null
+    const d = new Date(ev.eventDate)
+    return isNaN(d.getTime()) ? null : d
+}
+
+/** Build a DomainRegistrar from the registrar entity and its nested abuse contact. */
+function toRegistrar(rdap: RdapDomain): DomainRegistrar | null {
+    const reg = findEntityByRole(rdap.entities, 'registrar')
+    if (!reg) return null
+    const ianaId =
+        reg.publicIds?.find((p) => /iana/i.test(p.type))?.identifier ?? reg.handle ?? null
+    const url =
+        vcardField(reg, 'url') ??
+        reg.links?.find((l) => l.rel === 'about' || l.rel === 'self')?.href ??
+        null
+    const abuse = findEntityByRole([reg], 'abuse')
+    const rawPort43 = (rdap as unknown as { port43?: unknown }).port43 ?? (reg as unknown as { port43?: unknown }).port43
+    const whoisServer = typeof rawPort43 === 'string' && rawPort43.trim() ? rawPort43.trim() : null
+    return new DomainRegistrar(
+        entityName(reg),
+        url,
+        ianaId,
+        stripScheme(vcardField(abuse ?? reg, 'email')),
+        stripScheme(vcardField(abuse ?? reg, 'tel')),
+        whoisServer,
+    )
+}
+
+/** Pull non-PII registrant org/country/state from the registrant jCard, stripping redacted placeholders. */
+function toRegistrant(rdap: RdapDomain): DomainRegistrant | null {
+    const ent = findEntityByRole(rdap.entities, 'registrant')
+    if (!ent) return null
+    const org = cleanNonRedacted(vcardField(ent, 'org'))
+    let country: string | null = null
+    let state: string | null = null
+    const props = ent.vcardArray?.[1]
+    if (Array.isArray(props)) {
+        const adr = props.find((p) => Array.isArray(p) && p[0] === 'adr')
+        if (adr) {
+            const params = adr[1] as Record<string, unknown> | undefined
+            const val = adr[3] as unknown
+            if (params && typeof params.cc === 'string') country = cleanNonRedacted(params.cc)
+            if (Array.isArray(val)) {
+                if (!country && typeof val[6] === 'string') country = cleanNonRedacted(val[6])
+                if (typeof val[4] === 'string') state = cleanNonRedacted(val[4])
+            }
+        }
+    }
+    if (org || country || state) return { org, country, state }
+    return null
+}
+
+/**
+ * Map a parsed RDAP domain object to a WhoisResult.
+ * @param domain      the queried domain (e.g. "example.com")
+ * @param tld         its tld (e.g. "com")
+ * @param rdapServer  the RDAP base URL used (recorded as whoisServer in output)
+ * @param rdap        the RDAP domain response
+ * @param time        query timestamp
+ */
+export function mapRdapDomain(
+    domain: string,
+    tld: string,
+    rdapServer: string,
+    rdap: RdapDomain,
+    time: Date,
+): WhoisResult {
+    const rawStatuses = (rdap.status ?? []).map((s) => s.toLowerCase())
+
+    // Some registries signal a registry-reserved name directly in status.
+    if (rawStatuses.some((s) => s === 'reserved')) {
+        return new WhoisResultReserved(domain, time, JSON.stringify(rdap), tld, rdapServer)
+    }
+
+    const { status } = mapRdapStatuses(rdap.status)
+    const nameservers = (rdap.nameservers ?? [])
+        .map((ns) => ns.ldhName)
+        .filter((n): n is string => !!n)
+
+    const result = new WhoisResultRegistered(
+        domain,
+        time,
+        JSON.stringify(rdap),
+        tld,
+        rdapServer,
+        status.length > 0 ? status : null,
+        nameservers.length > 0 ? nameservers : null,
+        eventDate(rdap, 'registration'),
+        eventDate(rdap, 'last changed'),
+        eventDate(rdap, 'expiration'),
+        toRegistrar(rdap),
+    )
+    result.source = 'rdap'
+    result.handle = rdap.handle ?? null
+    result.dnssec = rdap.secureDNS ? !!rdap.secureDNS.delegationSigned : null
+    result.transferred = eventDate(rdap, 'transfer')
+    const rawRedacted = (rdap as unknown as { redacted?: unknown }).redacted
+    result.redacted = Array.isArray(rawRedacted) ? rawRedacted.length > 0 : null
+    result.registrant = toRegistrant(rdap)
+    return result
+}

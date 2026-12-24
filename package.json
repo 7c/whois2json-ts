@@ -1,0 +1,47 @@
+{
+  "name": "whois2json",
+  "version": "3.5.0",
+  "description": "RDAP-first domain, IP, and ASN registration lookup to structured JSON (TypeScript client)",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "bin": {
+    "whois2json": "./dist/tools/whois.js"
+  },
+  "scripts": {
+    "build": "rm -rf dist && tsc",
+    "prepare": "npm run build",
+    "test": "jest --forceExit --watchAll=false"
+  },
+  "files": [
+    "data/rules.generated.json",
+    "dist/**",
+    "!dist/**/*.js.map",
+    "!dist/**/*.d.ts.map"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/7c/whois2json-ts.git"
+  },
+  "homepage": "https://github.com/7c/whois2json-ts",
+  "author": "7c@github.com",
+  "license": "ISC",
+  "dependencies": {
+    "chalk": "^4.1.2",
+    "debug": "^4.3.4",
+    "minimist": "^1.2.8",
+    "punycode": "^2.3.1",
+    "rdap": "github:7c/axis#v0.1.0",
+    "socks": "^2.8.4",
+    "whoisserver-world": "^1.1.36"
+  },
+  "devDependencies": {
+    "@types/debug": "^4.1.12",
+    "@types/jest": "^29.5.14",
+    "@types/minimist": "^1.2.5",
+    "@types/node": "^18.15.5",
+    "@types/punycode": "^2.1.4",
+    "jest": "^29.7.0",
+    "ts-jest": "^29.1.1",
+    "typescript": "^5.8.3"
+  }
+}

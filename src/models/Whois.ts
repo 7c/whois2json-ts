@@ -1,0 +1,75 @@
+//#region imports
+import debug from 'debug'
+import { parseDomain } from 'whoisserver-world'
+// whoisserver-world >=1.1.x no longer re-exports the result type from the root;
+// derive it from parseDomain's return so we don't depend on an internal subpath.
+type DomainParseResult = NonNullable<ReturnType<typeof parseDomain>>
+import { WhoisClient } from './WhoisClient'
+import { whoisServerOfTld } from '../inc/whoisServerOfTld'
+import { LookupOptions } from './WhoisClient'
+import { WhoisResult } from '../parsers/root'
+import { hasWhoisRule, runWhoisRule } from '../engine/whoisEngine'
+import { rdapBaseOfTld, rdapDomain } from '../rdap/RdapClient'
+import { RdapNoServerError, RdapTransientError } from '../rdap/errors'
+//#endregion
+const dbg = debug('_Whois')
+dbg.enabled = dbg.enabled || typeof jest !== 'undefined'
+
+export class Whois {
+    private whoisClient: WhoisClient
+    constructor(clientOptions: Partial<LookupOptions> = {}) {
+        dbg('constructor')
+        this.whoisClient = new WhoisClient(clientOptions)
+    }
+
+    async supports(hostname: string) : Promise<DomainParseResult | false>{
+        const parsedHostname = parseDomain(hostname) // get the domainpart
+        if (!parsedHostname || !parsedHostname.domain || !parsedHostname.tld) {
+            dbg(`invalid domain or hostname or tld : ${hostname}`)
+            return false
+        }
+        // Supported when the TLD has an RDAP server OR a declarative WHOIS rule.
+        if (rdapBaseOfTld(parsedHostname.tld) || hasWhoisRule(parsedHostname.tld))
+            return parsedHostname
+        return false
+    }
+
+    /**
+     * Resolve a domain to a WhoisResult — RDAP first, classic WHOIS as fallback.
+     * Passing an explicit `whoisServer` forces the classic WHOIS path (used by the
+     * training/invalid-probe callers that target a specific server).
+     */
+    async perform(hostname: string, whoisServer?: string): Promise<WhoisResult> {
+        const parsedHostname = await this.supports(hostname)
+        if (!parsedHostname) throw new Error(`No RDAP/WHOIS support for: ${hostname}`)
+        const domain = parsedHostname.domain
+        const tld = parsedHostname.tld
+        const time = new Date()
+        dbg(`domain: ${domain}, tld: ${tld}`)
+
+        // 1) RDAP first — unless an explicit whoisServer forces WHOIS, or the TLD has no RDAP.
+        if (!whoisServer && rdapBaseOfTld(tld)) {
+            try {
+                dbg(`Whois.perform ${domain} via RDAP`)
+                return await this.performRdap(domain, tld, time)
+            } catch (err) {
+                if (!(err instanceof RdapNoServerError || err instanceof RdapTransientError)) throw err
+                dbg(`RDAP failed for ${domain} (${(err as Error).message}); falling back to WHOIS`)
+            }
+        }
+
+        // 2) Classic WHOIS fallback — interpreted by the declarative engine.
+        if (!hasWhoisRule(tld)) throw new Error(`RDAP unavailable and no WHOIS rule for tld: ${tld}`)
+        const server = whoisServer ?? whoisServerOfTld(tld)
+        dbg(`Whois.perform ${domain} at ${server} (whois)`)
+        const raw = await this.whoisClient.lookup(domain, server, { follow: 0 })
+        const result = runWhoisRule(domain, tld, server, raw[0].data, time)
+        result.source = 'whois'
+        return result
+    }
+
+    /** RDAP-only lookup for a parsed domain. Throws RdapNoServer/Transient on failure. */
+    private async performRdap(domain: string, tld: string, time: Date): Promise<WhoisResult> {
+        return rdapDomain(domain, tld, time)
+    }
+}
