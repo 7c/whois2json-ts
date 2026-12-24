@@ -19,6 +19,7 @@ import {
 import { tldDetails } from 'whoisserver-world'
 import {
     WhoisResult,
+    WhoisResultError,
     WhoisResultFree,
     WhoisResultReserved,
     WhoisResultIpNetwork,
@@ -28,7 +29,7 @@ import { isBlockedRdap404, mapRdapDomain } from './mapDomain'
 import { mapRdapIp } from './mapIp'
 import { mapRdapAsn } from './mapAsn'
 import { getRdapOverride } from './overrides'
-import { classifyRdapError, RdapNotFoundError, RdapTransientError } from './errors'
+import { classifyRdapError, RdapNotFoundError, RdapRateLimitError, RdapTransientError } from './errors'
 import { proxiedHttpGet, resolveProxy, type ParsedProxy } from '../inc/proxy'
 
 export type Scheduler = <T>(host: string, fn: () => Promise<T>) => Promise<T>
@@ -68,7 +69,12 @@ async function fetchRdapJson<T>(url: string, proxy: ParsedProxy | null, timeoutM
                 try { err.data = JSON.parse(body) } catch { /* ignore non-JSON 404 */ }
                 throw err
             }
-            if (status === 429 || status >= 500) {
+            if (status === 429) {
+                lastErr = new RdapRateLimitError(url, `HTTP 429`)
+                if (attempt === 0) await new Promise((r) => setTimeout(r, 1000))
+                continue
+            }
+            if (status >= 500) {
                 lastErr = new RdapTransientError(url, `HTTP ${status}`)
                 if (attempt === 0) await new Promise((r) => setTimeout(r, 1000))
                 continue
@@ -125,6 +131,14 @@ export async function rdapDomain(
         result.source = 'rdap' // tag all RDAP outcomes (registered, reserved, ...) uniformly
         return result
     } catch (err) {
+        if (err instanceof RdapRateLimitError) {
+            if (opts.baseUrl) {
+                const limited = new WhoisResultError(domain, time, JSON.stringify({ status: 429 }), tld, base, 'rate limited (HTTP 429)', undefined, 'caller')
+                limited.source = 'rdap'
+                return limited
+            }
+            throw err
+        }
         const e = classifyRdapError(domain, err)
         if (e instanceof RdapNotFoundError) {
             const rawData = (err as any)?.data

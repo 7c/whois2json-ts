@@ -28,6 +28,13 @@ export class RdapTransientError extends Error {
     }
 }
 
+export class RdapRateLimitError extends RdapTransientError {
+    constructor(query: string, message?: string) {
+        super(query, message ?? `RDAP rate limited (HTTP 429): ${query}`)
+        this.name = 'RdapRateLimitError'
+    }
+}
+
 /**
  * Classify an unknown thrown value from the rdap library into one of our typed
  * errors. Matching is by message text since the library does not expose a stable

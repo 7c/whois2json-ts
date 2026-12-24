@@ -7,10 +7,10 @@ type DomainParseResult = NonNullable<ReturnType<typeof parseDomain>>
 import { WhoisClient } from './WhoisClient'
 import { whoisServerOfTld } from '../inc/whoisServerOfTld'
 import { LookupOptions } from './WhoisClient'
-import { WhoisResult } from '../parsers/root'
+import { WhoisResult, WhoisResultError } from '../parsers/root'
 import { hasWhoisRule, runWhoisRule } from '../engine/whoisEngine'
 import { rdapBaseOfTld, rdapDomain } from '../rdap/RdapClient'
-import { RdapNoServerError, RdapTransientError } from '../rdap/errors'
+import { RdapNoServerError, RdapRateLimitError, RdapTransientError } from '../rdap/errors'
 import { parseProxy, splitHostPort, type ParsedProxy } from '../inc/proxy'
 //#endregion
 const dbg = debug('_Whois')
@@ -73,24 +73,46 @@ export class Whois {
         dbg(`domain: ${domain}, tld: ${tld}`)
 
         // 1) RDAP first — unless an explicit whoisServer forces WHOIS, or the TLD has no RDAP.
-        if (!whoisServer && rdapBaseOfTld(tld)) {
+        let rdapRateLimitedBase: string | null = null
+        const rdapBase = rdapBaseOfTld(tld)
+        if (!whoisServer && rdapBase) {
             try {
                 dbg(`Whois.perform ${domain} via RDAP`)
                 return await this.performRdap(domain, tld, time)
             } catch (err) {
-                if (!(err instanceof RdapNoServerError || err instanceof RdapTransientError)) throw err
+                if (err instanceof RdapRateLimitError) {
+                    rdapRateLimitedBase = rdapBase
+                } else if (!(err instanceof RdapNoServerError || err instanceof RdapTransientError)) {
+                    throw err
+                }
                 dbg(`RDAP failed for ${domain} (${(err as Error).message}); falling back to WHOIS`)
             }
         }
 
         // 2) Classic WHOIS fallback — interpreted by the declarative engine.
-        if (!hasWhoisRule(tld)) throw new Error(`RDAP unavailable and no WHOIS rule for tld: ${tld}`)
+        if (!hasWhoisRule(tld)) {
+            if (rdapRateLimitedBase) {
+                const limited = new WhoisResultError(domain, time, JSON.stringify({ status: 429 }), tld, rdapRateLimitedBase, 'rate limited (HTTP 429)', undefined, 'caller')
+                limited.source = 'rdap'
+                return limited
+            }
+            throw new Error(`RDAP unavailable and no WHOIS rule for tld: ${tld}`)
+        }
         const server = whoisServer ?? whoisServerOfTld(tld)
         dbg(`Whois.perform ${domain} at ${server} (whois)`)
-        const raw = await this.whoisClient.lookup(domain, server, { follow: 0 })
-        const result = runWhoisRule(domain, tld, server, raw[0].data, time)
-        result.source = 'whois'
-        return result
+        try {
+            const raw = await this.whoisClient.lookup(domain, server, { follow: 0 })
+            const result = runWhoisRule(domain, tld, server, raw[0].data, time)
+            result.source = 'whois'
+            return result
+        } catch (err) {
+            if (rdapRateLimitedBase) {
+                const limited = new WhoisResultError(domain, time, JSON.stringify({ status: 429 }), tld, rdapRateLimitedBase, 'rate limited (HTTP 429)', undefined, 'caller')
+                limited.source = 'rdap'
+                return limited
+            }
+            throw err
+        }
     }
 
     /** RDAP-only lookup for a parsed domain. Throws RdapNoServer/Transient on failure. */
