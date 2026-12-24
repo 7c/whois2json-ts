@@ -41,6 +41,9 @@ export class RdapRateLimitError extends RdapTransientError {
  * status code on the thrown error.
  */
 export function classifyRdapError(query: string, err: unknown): Error {
+    if (err instanceof RdapTransientError || err instanceof RdapNoServerError || err instanceof RdapNotFoundError) {
+        return err
+    }
     const msg = err instanceof Error ? err.message : String(err)
     const lower = msg.toLowerCase()
 

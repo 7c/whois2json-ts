@@ -29,6 +29,24 @@ type Dict = Record<string, any>
 const compiled = JSON.parse(fs.readFileSync(rootDir(['data', 'rules.generated.json']), 'utf8'))
 const STATUS = compiled.status as { codes: string[]; maps: Record<string, Record<string, string>> }
 const WHOIS = compiled.whois as Record<string, Dict>
+const OVERRIDES = (compiled.overrides ?? {}) as Record<string, ServerOverrideRule>
+
+export interface ServerOverrideRule {
+    whoisServer?: string
+    rdapServer?: string
+    rule?: string
+    note?: string
+}
+
+/** Longest-matching suffix override from rules/overrides.yaml (e.g. "ukserp.ac.uk" → overrides["ac.uk"]). */
+export function findServerOverride(domain: string): ServerOverrideRule | null {
+    const labels = domain.trim().replace(/\.$/, '').toLowerCase().split('.')
+    for (let i = 1; i < labels.length; i++) {
+        const suffix = labels.slice(i).join('.')
+        if (OVERRIDES[suffix]) return OVERRIDES[suffix]
+    }
+    return null
+}
 
 // Named strategies — the controlled escape hatch for irregular TLDs. Each is a
 // fixed, spec'd function the Go engine must implement identically.
@@ -48,25 +66,27 @@ export function hasWhoisRule(tld: string): boolean {
     return !!WHOIS[tld]
 }
 
-/** Run the rule for `tld` against a raw WHOIS response → canonical WhoisResult. */
+/** Run the rule for `ruleKey ?? tld` against a raw WHOIS response → canonical WhoisResult. */
 export function runWhoisRule(
     domain: string,
     tld: string,
     whoisServer: string,
     raw: string,
     time: Date,
+    ruleKey?: string,
 ): WhoisResult {
-    const rule = WHOIS[tld]
-    if (!rule) throw new Error(`No WHOIS rule for tld: ${tld}`)
+    const key = ruleKey ?? tld
+    const rule = WHOIS[key]
+    if (!rule) throw new Error(`No WHOIS rule for tld: ${key}`)
 
     if (rule.expectWhoisServer && whoisServer !== rule.expectWhoisServer) {
-        throw new Error(`Rule for .${tld} expects ${rule.expectWhoisServer}, got ${whoisServer}`)
+        throw new Error(`Rule for .${key} expects ${rule.expectWhoisServer}, got ${whoisServer}`)
     }
     for (const must of rule.requireContains ?? []) {
-        if (!raw.includes(must)) throw new Error(`.${tld}: missing required marker "${must}"`)
+        if (!raw.includes(must)) throw new Error(`.${key}: missing required marker "${must}"`)
     }
 
-    const det = detect(rule, raw, domain, tld)
+    const det = detect(rule, raw, domain, key)
     switch (det.outcome) {
         case 'free': return new WhoisResultFree(domain, time, raw, tld, whoisServer)
         case 'reserved': return new WhoisResultReserved(domain, time, raw, tld, whoisServer)
@@ -466,7 +486,7 @@ function dateField(raw: string, spec: Dict | undefined): Date | null {
                 return new Date(Date.UTC(+m1[6], mo, +m1[2], +(m1[3] ?? 0), +(m1[4] ?? 0), +(m1[5] ?? 0)))
             }
         }
-        const m2 = v.match(/^([0-9]{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]{3,9})\s+([0-9]{4})(?:\s+(?:at\s+)?([0-9]{2}):([0-9]{2}):([0-9]{2}))?/)
+        const m2 = v.match(/^(?:[A-Za-z]{3,9},?\s+)?([0-9]{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]{3,9})\s+([0-9]{4})(?:\s+(?:at\s+)?([0-9]{2}):([0-9]{2}):([0-9]{2}))?/)
         if (m2) {
             const mo = MONTH_MAP[m2[2].toLowerCase()]
             if (mo !== undefined) {

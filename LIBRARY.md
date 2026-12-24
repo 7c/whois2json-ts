@@ -7,7 +7,7 @@
 ```bash
 npm install github:7c/whois2json-ts
 # or pin a release tag:
-npm install github:7c/whois2json-ts#v3.8.0
+npm install github:7c/whois2json-ts#v3.9.0
 ```
 
 > Installing from GitHub automatically runs the `prepare` script (`tsc`), producing `dist/` with full TypeScript `.d.ts` declarations.

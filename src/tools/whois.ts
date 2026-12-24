@@ -11,7 +11,7 @@ import { getQueryType } from 'rdap'
 import { parseDomain, tldDetails } from 'whoisserver-world'
 import { Whois } from '../models/Whois'
 import { rdapDomain, rdapIp, rdapAsn, rdapBaseOfTld } from '../rdap/RdapClient'
-import { hasWhoisRule } from '../engine/whoisEngine'
+import { findServerOverride, hasWhoisRule } from '../engine/whoisEngine'
 import { whoisServerOfTld } from '../inc/whoisServerOfTld'
 import type { WhoisLookupResult } from '../parsers/root'
 import { formatOutput, pickFormat } from './format'
@@ -176,6 +176,11 @@ function planOne(input: string): Record<string, unknown> {
     const parsed = parseDomain(host)
     if (!parsed || !parsed.domain || !parsed.tld) return { query: input, kind: 'invalid', host }
     const plan: Record<string, unknown> = { query: input, kind: 'domain', host, domain: parsed.domain, tld: parsed.tld }
+    const ov = findServerOverride(parsed.domain)
+    if (ov) {
+        if (ov.rdapServer) { plan.source = 'rdap'; plan.server = ov.rdapServer; return plan }
+        if (ov.whoisServer && hasWhoisRule(ov.rule ?? parsed.tld)) { plan.source = 'whois'; plan.server = ov.whoisServer; return plan }
+    }
     const rdapBase = rdapBaseOfTld(parsed.tld)
     if (rdapBase) { plan.source = 'rdap'; plan.server = rdapBase }
     else if (hasWhoisRule(parsed.tld)) { plan.source = 'whois'; plan.server = whoisServerOfTld(parsed.tld) }

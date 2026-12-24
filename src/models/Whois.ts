@@ -8,7 +8,7 @@ import { WhoisClient } from './WhoisClient'
 import { whoisServerOfTld } from '../inc/whoisServerOfTld'
 import { LookupOptions } from './WhoisClient'
 import { WhoisResult, WhoisResultError } from '../parsers/root'
-import { hasWhoisRule, runWhoisRule } from '../engine/whoisEngine'
+import { findServerOverride, hasWhoisRule, runWhoisRule } from '../engine/whoisEngine'
 import { rdapBaseOfTld, rdapDomain } from '../rdap/RdapClient'
 import { RdapNoServerError, RdapRateLimitError, RdapTransientError } from '../rdap/errors'
 import { parseProxy, splitHostPort, type ParsedProxy } from '../inc/proxy'
@@ -71,6 +71,48 @@ export class Whois {
         const tld = parsedHostname.tld
         const time = new Date()
         dbg(`domain: ${domain}, tld: ${tld}`)
+
+        // 0) Per-suffix / delegated sub-registry override (rules/overrides.yaml, e.g. .ac.uk → whois.ja.net).
+        const override = !whoisServer ? findServerOverride(domain) : null
+        if (override) {
+            let overrideRateLimitedBase: string | null = null
+            if (override.rdapServer) {
+                try {
+                    return await rdapDomain(domain, tld, time, {
+                        baseUrl: override.rdapServer,
+                        proxy: this.proxy,
+                        timeout: this.timeout,
+                    })
+                } catch (err) {
+                    if (err instanceof RdapRateLimitError) {
+                        overrideRateLimitedBase = override.rdapServer
+                    } else if (!(err instanceof RdapNoServerError || err instanceof RdapTransientError)) {
+                        throw err
+                    }
+                }
+            }
+            const ruleKey = override.rule ?? tld
+            if (override.whoisServer && hasWhoisRule(ruleKey)) {
+                try {
+                    const raw = await this.whoisClient.lookup(domain, override.whoisServer, { follow: 0 })
+                    const result = runWhoisRule(domain, tld, override.whoisServer, raw[0].data, time, ruleKey)
+                    result.source = 'whois'
+                    return result
+                } catch (err) {
+                    if (overrideRateLimitedBase) {
+                        const limited = new WhoisResultError(domain, time, JSON.stringify({ status: 429 }), tld, overrideRateLimitedBase, 'rate limited (HTTP 429)', undefined, 'caller')
+                        limited.source = 'rdap'
+                        return limited
+                    }
+                    throw err
+                }
+            }
+            if (overrideRateLimitedBase) {
+                const limited = new WhoisResultError(domain, time, JSON.stringify({ status: 429 }), tld, overrideRateLimitedBase, 'rate limited (HTTP 429)', undefined, 'caller')
+                limited.source = 'rdap'
+                return limited
+            }
+        }
 
         // 1) RDAP first — unless an explicit whoisServer forces WHOIS, or the TLD has no RDAP.
         let rdapRateLimitedBase: string | null = null

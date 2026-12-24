@@ -64,6 +64,12 @@ async function fetchRdapJson<T>(url: string, proxy: ParsedProxy | null, timeoutM
                 body = await resp.text()
             }
             if (status === 404) {
+                // Guard against broken web servers (e.g. Tomcat/nginx HTML 404 pages on rdap.nic.net.ng):
+                // an HTML 404 is NEVER an authoritative "domain is free" RDAP response.
+                const trimmed = body.trimStart().toLowerCase()
+                if (trimmed.startsWith('<!doctype') || trimmed.startsWith('<html') || trimmed.startsWith('<head')) {
+                    throw new RdapTransientError(url, 'RDAP endpoint returned HTML 404 (server misconfigured)')
+                }
                 const err: any = new Error(`RDAP resource not found: ${url}`)
                 err.status = 404
                 try { err.data = JSON.parse(body) } catch { /* ignore non-JSON 404 */ }
