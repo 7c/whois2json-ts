@@ -9,7 +9,7 @@
 npm install -g github:7c/whois2json-ts
 
 # Or pin a specific release tag:
-npm install -g github:7c/whois2json-ts#v3.5.1
+npm install -g github:7c/whois2json-ts#v3.5.2
 
 # Or run one-off without global install:
 npx github:7c/whois2json-ts example.com nic.de 8.8.8.8 AS15169
