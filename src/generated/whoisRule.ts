@@ -2,7 +2,9 @@
 
 export type Outcome = "registered" | "free" | "reserved" | "premium" | "invalid" | "error"
 
-export type DateFormat = "iso" | "ymdhms" | "ymd-compact" | "ymd-dot" | "ymd-mon" | "ymdhms-tz" | "dmy" | "dmy-mon" | "ymd-slash"
+export type ErrorKind = "caller" | "registry" | "domain" | "unknown"
+
+export type DateFormat = "iso" | "ymdhms" | "ymd-compact" | "ymd-dot" | "ymd-mon" | "ymdhms-tz" | "dmy" | "dmy-mon" | "ymd-slash" | "en-date"
 
 export type Transform = ("trim" | "lower" | "upper" | "firstToken" | "stripTrailingDot" | "stripTrailingComma")[]
 
@@ -11,6 +13,7 @@ export interface Predicate {
   containsAny?: string[]
   matches?: string
   keyExists?: string
+  keyMatchesDomain?: string
   keyEquals?: {
   key: string
   value: string
@@ -24,10 +27,12 @@ export type DetectStep = {
   when: Predicate
   outcome: Outcome
   message?: string
+  errorKind?: ErrorKind
   status?: string[]
 } | {
   default: "throw" | Outcome
   message?: string
+  errorKind?: ErrorKind
   status?: string[]
 }
 
@@ -39,6 +44,7 @@ export interface Section {
 export interface DateSpec {
   kv?: string
   regex?: string
+  section?: Section
   date?: DateFormat
   strategy?: string
   field?: string

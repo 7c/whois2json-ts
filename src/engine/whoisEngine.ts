@@ -95,12 +95,37 @@ function detect(rule: Dict, raw: string, domain: string, tld: string): Detected 
     throw new Error(`.${tld}: unrecognized WHOIS format for ${domain}`)
 }
 
+function domainValueMatches(actualRaw: string, domain: string): boolean {
+    const tok = actualRaw.trim().split(/\s+/)[0] ?? ''
+    const a = tok.replace(/^\.+|\.+$/g, '').toLowerCase()
+    const d = domain.trim().replace(/\.+$/g, '').toLowerCase()
+    if (!a || !d) return false
+    if (a === d) return true
+    const aLabels = a.split('.')
+    const dLabels = d.split('.')
+    if (aLabels.length !== dLabels.length || aLabels.length < 2) return false
+    const isAscii = (s: string) => /^[\x00-\x7f]*$/.test(s)
+    for (let i = 0; i < aLabels.length; i++) {
+        const al = aLabels[i]
+        const dl = dLabels[i]
+        if (al === dl) continue
+        if (!isAscii(al) && dl.startsWith('xn--')) continue
+        if (!isAscii(dl) && al.startsWith('xn--')) continue
+        return false
+    }
+    return true
+}
+
 function evalPredicate(p: Dict, raw: string, domain: string): boolean {
     const sub = (s: string) => s.replace('{domain}', domain)
     if ('contains' in p) return raw.toLowerCase().includes(sub(String(p.contains)).toLowerCase())
     if ('containsAny' in p) return p.containsAny.some((s: string) => raw.toLowerCase().includes(sub(s).toLowerCase()))
     if ('matches' in p) return new RegExp(p.matches, 'im').test(raw)
     if ('keyExists' in p) return kv(raw, p.keyExists) !== null
+    if ('keyMatchesDomain' in p) {
+        const actual = kv(raw, p.keyMatchesDomain)
+        return actual !== null && domainValueMatches(actual, domain)
+    }
     if ('keyEquals' in p) {
         const { key, value, ci } = p.keyEquals
         const actual = kv(raw, key)

@@ -29,6 +29,7 @@ export interface Domain {
   domain: string
   source?: Source
   error?: string
+  errorKind?: "caller" | "registry" | "domain" | "unknown"
   handle?: string | null
   dnssec?: boolean | null
   redacted?: boolean | null
