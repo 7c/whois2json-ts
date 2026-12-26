@@ -319,7 +319,17 @@ function lineMatcher(start: string): (l: string) => boolean {
 
 function buildStatus(raw: string, spec: Dict | undefined): DomainStatus | null {
     if (!spec) return null
-    let values = spec.kvMulti ? kvMulti(raw, spec.kvMulti) : []
+    let values: string[] = []
+    if (spec.regex) {
+        const re = new RegExp(spec.regex, 'gim')
+        let m: RegExpExecArray | null
+        while ((m = re.exec(raw)) !== null) {
+            const v = (m[1] ?? '').trim()
+            if (v) values.push(v)
+        }
+    } else if (spec.kvMulti) {
+        values = kvMulti(raw, spec.kvMulti)
+    }
     if (spec.split) values = values.flatMap((v) => v.split(spec.split)) // CSV status (.tw "a,b")
     const tokens = values.map((v) => transform(v, spec.transform))
     const items = tokens

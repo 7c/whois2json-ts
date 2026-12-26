@@ -180,3 +180,63 @@ export function isBlockedRdap404(body: unknown): boolean {
     const joined = texts.join('\n').toLowerCase()
     return BLOCKED_404_MARKERS.some((m) => joined.includes(m))
 }
+
+const CALLER_429_MARKERS = [
+    'your ip', 'rate limit', 'quota', 'too many requests from', 'client limit', 'per-ip', 'single ip',
+]
+const REGISTRY_429_MARKERS = [
+    'high volume of requests', 'server is busy', 'temporarily unavailable', 'service unavailable', 'overloaded', 'try again later',
+]
+
+/** Parse a numeric HTTP Retry-After header (seconds) or return undefined. */
+export function parseRetryAfterHeader(hdr: string | null | undefined): number | undefined {
+    if (!hdr) return undefined
+    const s = hdr.trim()
+    return /^[0-9]+$/.test(s) ? Number(s) : undefined
+}
+
+/** Extract a concise human-readable message from an RDAP HTTP 429 response body. */
+export function extract429Detail(rawBody: string): string {
+    const trimmed = rawBody.trim()
+    if (!trimmed) return ''
+    try {
+        const doc = JSON.parse(trimmed)
+        if (doc && typeof doc === 'object' && !Array.isArray(doc)) {
+            const parts: string[] = []
+            if (typeof doc.title === 'string' && doc.title.trim()) parts.push(doc.title.trim())
+            if (Array.isArray(doc.description)) {
+                for (const d of doc.description) {
+                    if (typeof d === 'string' && d.trim()) parts.push(d.trim())
+                }
+            }
+            if (parts.length === 0 && Array.isArray(doc.notices)) {
+                for (const n of doc.notices) {
+                    if (!n || typeof n !== 'object') continue
+                    if (typeof n.title === 'string' && n.title.trim()) parts.push(n.title.trim())
+                    if (Array.isArray(n.description)) {
+                        for (const d of n.description) {
+                            if (typeof d === 'string' && d.trim()) parts.push(d.trim())
+                        }
+                    }
+                }
+            }
+            if (parts.length > 0) return parts.join(' — ').replace(/\s+/g, ' ').slice(0, 200)
+        }
+    } catch { /* plain text */ }
+    const low = trimmed.toLowerCase()
+    if (low.startsWith('<!doctype') || low.startsWith('<html') || low.startsWith('<head')) return ''
+    return trimmed.split(/\r?\n/)[0].trim().replace(/\s+/g, ' ').slice(0, 200)
+}
+
+/**
+ * Offline HTTP 429 attribution: returns `"registry"` when the response body
+ * describes server-wide overload/busyness without mentioning client/IP limits,
+ * and `"caller"` otherwise (safe default).
+ */
+export function errorKind429(rawBody: string): 'caller' | 'registry' {
+    const detail = extract429Detail(rawBody)
+    const low = (detail || rawBody).toLowerCase()
+    if (CALLER_429_MARKERS.some((m) => low.includes(m))) return 'caller'
+    if (REGISTRY_429_MARKERS.some((m) => low.includes(m))) return 'registry'
+    return 'caller'
+}

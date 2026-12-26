@@ -9,7 +9,7 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import { runWhoisRule } from './engine/whoisEngine'
-import { isBlockedRdap404, mapRdapDomain } from './rdap/mapDomain'
+import { errorKind429, isBlockedRdap404, mapRdapDomain, parseRetryAfterHeader } from './rdap/mapDomain'
 import { mapRdapIp } from './rdap/mapIp'
 import { mapRdapAsn } from './rdap/mapAsn'
 import { formatOutput, type OutputFormat } from './tools/format'
@@ -203,5 +203,16 @@ describe('whois2json TypeScript conformance (zero-network)', () => {
             notices: [{ title: 'Blocked Domain', description: ['This name has been blocked by a GlobalBlock service.'] }],
         })).toBe(true)
         expect(isBlockedRdap404({ errorCode: 404, title: 'Not Found' })).toBe(false)
+    })
+
+    test('Offline HTTP 429 attribution classifies registry busy vs caller rate limit (B9)', () => {
+        expect(errorKind429('{"title":"Too Many Requests","description":["We are currently experiencing a high volume of requests. Please try again later."]}')).toBe('registry')
+        expect(errorKind429('{"description":["Server is busy now, please try again later."]}')).toBe('registry')
+        expect(errorKind429('{"title":"Rate limit exceeded"}')).toBe('caller')
+        expect(errorKind429('{"description":["Too many requests from your IP address. Please try again later."]}')).toBe('caller')
+        expect(errorKind429('')).toBe('caller')
+        expect(parseRetryAfterHeader('0')).toBe(0)
+        expect(parseRetryAfterHeader('3600')).toBe(3600)
+        expect(parseRetryAfterHeader('invalid')).toBeUndefined()
     })
 })

@@ -61,6 +61,7 @@ export interface NameserversSpec {
 
 export interface StatusSpec {
   kvMulti?: string
+  regex?: string
   split?: string
   transform?: Transform
   map?: string

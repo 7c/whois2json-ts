@@ -25,7 +25,7 @@ import {
     WhoisResultIpNetwork,
     WhoisResultAutnum,
 } from '../parsers/root'
-import { isBlockedRdap404, mapRdapDomain } from './mapDomain'
+import { errorKind429, extract429Detail, isBlockedRdap404, mapRdapDomain, parseRetryAfterHeader } from './mapDomain'
 import { mapRdapIp } from './mapIp'
 import { mapRdapAsn } from './mapAsn'
 import { getRdapOverride } from './overrides'
@@ -47,51 +47,6 @@ export interface RdapRunOptions {
     allowFallback?: boolean
 }
 
-const CALLER_429_MARKERS = [
-    'your ip', 'rate limit', 'quota', 'too many requests from', 'client limit', 'per-ip', 'single ip',
-]
-const REGISTRY_429_MARKERS = [
-    'high volume of requests', 'server is busy', 'temporarily unavailable', 'service unavailable', 'overloaded', 'try again later',
-]
-
-function parseRetryAfterHeader(hdr: string | null | undefined): number | undefined {
-    if (!hdr) return undefined
-    const s = hdr.trim()
-    return /^[0-9]+$/.test(s) ? Number(s) : undefined
-}
-
-function extract429Detail(rawBody: string): string {
-    const trimmed = rawBody.trim()
-    if (!trimmed) return ''
-    try {
-        const doc = JSON.parse(trimmed)
-        if (doc && typeof doc === 'object' && !Array.isArray(doc)) {
-            const parts: string[] = []
-            if (typeof doc.title === 'string' && doc.title.trim()) parts.push(doc.title.trim())
-            if (Array.isArray(doc.description)) {
-                for (const d of doc.description) {
-                    if (typeof d === 'string' && d.trim()) parts.push(d.trim())
-                }
-            }
-            if (parts.length === 0 && Array.isArray(doc.notices)) {
-                for (const n of doc.notices) {
-                    if (!n || typeof n !== 'object') continue
-                    if (typeof n.title === 'string' && n.title.trim()) parts.push(n.title.trim())
-                    if (Array.isArray(n.description)) {
-                        for (const d of n.description) {
-                            if (typeof d === 'string' && d.trim()) parts.push(d.trim())
-                        }
-                    }
-                }
-            }
-            if (parts.length > 0) return parts.join(' — ').replace(/\s+/g, ' ').slice(0, 200)
-        }
-    } catch { /* plain text */ }
-    const low = trimmed.toLowerCase()
-    if (low.startsWith('<!doctype') || low.startsWith('<html') || low.startsWith('<head')) return ''
-    return trimmed.split(/\r?\n/)[0].trim().replace(/\s+/g, ' ').slice(0, 200)
-}
-
 /** Build a structured HTTP 429 error result preserving body, Retry-After, and caller vs registry attribution. */
 export function buildRdap429Result(
     domain: string,
@@ -102,13 +57,7 @@ export function buildRdap429Result(
     retryAfter?: number,
 ): WhoisResultError {
     const detail = extract429Detail(rawBody)
-    const low = (detail || rawBody).toLowerCase()
-    const errorKind: 'caller' | 'registry' =
-        CALLER_429_MARKERS.some((m) => low.includes(m))
-            ? 'caller'
-            : REGISTRY_429_MARKERS.some((m) => low.includes(m))
-                ? 'registry'
-                : 'caller'
+    const errorKind = errorKind429(rawBody)
     const prefix = errorKind === 'registry' ? 'registry busy (HTTP 429)' : 'rate limited (HTTP 429)'
     const msg = detail ? `${prefix}: ${detail}` : 'rate limited (HTTP 429)'
     const raw = rawBody.trim() ? rawBody : JSON.stringify({ status: 429 })
