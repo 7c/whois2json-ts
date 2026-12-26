@@ -9,7 +9,7 @@
 npm install -g github:7c/whois2json-ts
 
 # Or pin a specific release tag:
-npm install -g github:7c/whois2json-ts#v3.9.0
+npm install -g github:7c/whois2json-ts#v3.10.0
 
 # Or run one-off without global install:
 npx github:7c/whois2json-ts example.com nic.de 8.8.8.8 AS15169
@@ -169,7 +169,7 @@ whois2json --color example.com
 cat <<'EOF' | whois2json -j 8 --ndjson --stats
 # Production fleet
 example.com
-nic.de         # WHOIS-only ccTLD
+nic.at         # WHOIS-only ccTLD
 8.8.8.8
 AS15169
 EOF
@@ -188,7 +188,7 @@ cat brand-ideas.txt | whois2json -j 6 --only free --ndjson
 cat watchlist.txt | whois2json -j 8 --only pendingDelete,redemptionPeriod --csv
 
 # Keep only WHOIS-sourced or IP results:
-whois2json --only whois,ip nic.shop nic.de 8.8.8.8 AS15169
+whois2json --only whois,ip nic.shop nic.at 8.8.8.8 AS15169
 ```
 
 ### 5. Domain Expiry Monitoring in CI / Cron (`--expiring`)

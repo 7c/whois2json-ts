@@ -43,6 +43,78 @@ export interface RdapRunOptions {
     proxy?: string | ParsedProxy | null
     /** Network timeout in ms (used when routing via proxy; default 15000). */
     timeout?: number
+    /** When true, rethrow RdapRateLimitError so caller (Whois.perform) can fall back to WHOIS. */
+    allowFallback?: boolean
+}
+
+const CALLER_429_MARKERS = [
+    'your ip', 'rate limit', 'quota', 'too many requests from', 'client limit', 'per-ip', 'single ip',
+]
+const REGISTRY_429_MARKERS = [
+    'high volume of requests', 'server is busy', 'temporarily unavailable', 'service unavailable', 'overloaded', 'try again later',
+]
+
+function parseRetryAfterHeader(hdr: string | null | undefined): number | undefined {
+    if (!hdr) return undefined
+    const s = hdr.trim()
+    return /^[0-9]+$/.test(s) ? Number(s) : undefined
+}
+
+function extract429Detail(rawBody: string): string {
+    const trimmed = rawBody.trim()
+    if (!trimmed) return ''
+    try {
+        const doc = JSON.parse(trimmed)
+        if (doc && typeof doc === 'object' && !Array.isArray(doc)) {
+            const parts: string[] = []
+            if (typeof doc.title === 'string' && doc.title.trim()) parts.push(doc.title.trim())
+            if (Array.isArray(doc.description)) {
+                for (const d of doc.description) {
+                    if (typeof d === 'string' && d.trim()) parts.push(d.trim())
+                }
+            }
+            if (parts.length === 0 && Array.isArray(doc.notices)) {
+                for (const n of doc.notices) {
+                    if (!n || typeof n !== 'object') continue
+                    if (typeof n.title === 'string' && n.title.trim()) parts.push(n.title.trim())
+                    if (Array.isArray(n.description)) {
+                        for (const d of n.description) {
+                            if (typeof d === 'string' && d.trim()) parts.push(d.trim())
+                        }
+                    }
+                }
+            }
+            if (parts.length > 0) return parts.join(' — ').replace(/\s+/g, ' ').slice(0, 200)
+        }
+    } catch { /* plain text */ }
+    const low = trimmed.toLowerCase()
+    if (low.startsWith('<!doctype') || low.startsWith('<html') || low.startsWith('<head')) return ''
+    return trimmed.split(/\r?\n/)[0].trim().replace(/\s+/g, ' ').slice(0, 200)
+}
+
+/** Build a structured HTTP 429 error result preserving body, Retry-After, and caller vs registry attribution. */
+export function buildRdap429Result(
+    domain: string,
+    tld: string,
+    base: string,
+    time: Date,
+    rawBody: string,
+    retryAfter?: number,
+): WhoisResultError {
+    const detail = extract429Detail(rawBody)
+    const low = (detail || rawBody).toLowerCase()
+    const errorKind: 'caller' | 'registry' =
+        CALLER_429_MARKERS.some((m) => low.includes(m))
+            ? 'caller'
+            : REGISTRY_429_MARKERS.some((m) => low.includes(m))
+                ? 'registry'
+                : 'caller'
+    const prefix = errorKind === 'registry' ? 'registry busy (HTTP 429)' : 'rate limited (HTTP 429)'
+    const msg = detail ? `${prefix}: ${detail}` : 'rate limited (HTTP 429)'
+    const raw = rawBody.trim() ? rawBody : JSON.stringify({ status: 429 })
+    const res = new WhoisResultError(domain, time, raw, tld, base, msg, undefined, errorKind, retryAfter)
+    res.source = 'rdap'
+    return res
 }
 
 async function fetchRdapJson<T>(url: string, proxy: ParsedProxy | null, timeoutMs = 15000): Promise<T> {
@@ -51,10 +123,12 @@ async function fetchRdapJson<T>(url: string, proxy: ParsedProxy | null, timeoutM
         try {
             let status: number
             let body: string
+            let retryAfterHeader: string | null | undefined
             if (proxy) {
                 const res = await proxiedHttpGet(url, proxy, timeoutMs)
                 status = res.status
                 body = res.body
+                retryAfterHeader = res.retryAfter
             } else {
                 const resp = await fetch(url, {
                     headers: { Accept: 'application/rdap+json', 'User-Agent': 'whois2json/3' },
@@ -62,6 +136,7 @@ async function fetchRdapJson<T>(url: string, proxy: ParsedProxy | null, timeoutM
                 })
                 status = resp.status
                 body = await resp.text()
+                retryAfterHeader = resp.headers.get('retry-after')
             }
             if (status === 404) {
                 // Guard against broken web servers (e.g. Tomcat/nginx HTML 404 pages on rdap.nic.net.ng):
@@ -76,7 +151,7 @@ async function fetchRdapJson<T>(url: string, proxy: ParsedProxy | null, timeoutM
                 throw err
             }
             if (status === 429) {
-                lastErr = new RdapRateLimitError(url, `HTTP 429`)
+                lastErr = new RdapRateLimitError(url, 'HTTP 429', body, parseRetryAfterHeader(retryAfterHeader))
                 if (attempt === 0) await new Promise((r) => setTimeout(r, 1000))
                 continue
             }
@@ -138,10 +213,8 @@ export async function rdapDomain(
         return result
     } catch (err) {
         if (err instanceof RdapRateLimitError) {
-            if (opts.baseUrl) {
-                const limited = new WhoisResultError(domain, time, JSON.stringify({ status: 429 }), tld, base, 'rate limited (HTTP 429)', undefined, 'caller')
-                limited.source = 'rdap'
-                return limited
+            if (opts.baseUrl && !opts.allowFallback) {
+                return buildRdap429Result(domain, tld, base, time, err.rawBody, err.retryAfter)
             }
             throw err
         }

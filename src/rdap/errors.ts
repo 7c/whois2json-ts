@@ -29,9 +29,13 @@ export class RdapTransientError extends Error {
 }
 
 export class RdapRateLimitError extends RdapTransientError {
-    constructor(query: string, message?: string) {
+    public readonly rawBody: string
+    public readonly retryAfter?: number
+    constructor(query: string, message?: string, rawBody = '', retryAfter?: number) {
         super(query, message ?? `RDAP rate limited (HTTP 429): ${query}`)
         this.name = 'RdapRateLimitError'
+        this.rawBody = rawBody
+        this.retryAfter = retryAfter
     }
 }
 

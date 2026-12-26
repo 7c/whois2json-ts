@@ -2,7 +2,7 @@
 
 export type StatusCode = string
 
-export type Source = "rdap" | "whois"
+export type Source = "rdap" | "whois" | "none"
 
 export type Outcome = "registered" | "free" | "reserved" | "premium" | "invalid" | "error"
 
@@ -30,6 +30,7 @@ export interface Domain {
   source?: Source
   error?: string
   errorKind?: "caller" | "registry" | "domain" | "unknown"
+  retryAfter?: number
   handle?: string | null
   dnssec?: boolean | null
   redacted?: boolean | null

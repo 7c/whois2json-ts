@@ -434,7 +434,7 @@ export async function proxiedHttpGet(
     proxy: ParsedProxy,
     timeoutMs = 15000,
     maxRedirects = 5,
-): Promise<{ status: number; body: string }> {
+): Promise<{ status: number; body: string; retryAfter?: string }> {
     let currentUrl = targetUrl
     for (let hop = 0; hop <= maxRedirects; hop++) {
         const u = new URL(currentUrl)
@@ -447,7 +447,7 @@ export async function proxiedHttpGet(
             currentUrl = new URL(res.location, currentUrl).toString()
             continue
         }
-        return { status: res.status, body: res.body }
+        return { status: res.status, body: res.body, retryAfter: res.retryAfter }
     }
     throw new Error(`Too many redirects while fetching ${targetUrl}`)
 }
@@ -459,7 +459,7 @@ async function singleProxiedGet(
     destPort: number,
     proxy: ParsedProxy,
     timeoutMs: number,
-): Promise<{ status: number; location?: string; body: string }> {
+): Promise<{ status: number; location?: string; retryAfter?: string; body: string }> {
     // Plain HTTP target over HTTP/HTTPS proxy: send absolute-URI directly to proxy
     // (works even when proxies forbid CONNECT on port 80).
     if (!isHttps && (proxy.scheme === 'http' || proxy.scheme === 'https')) {
@@ -488,9 +488,11 @@ async function singleProxiedGet(
                     resp.on('data', (c: Buffer) => chunks.push(c))
                     resp.on('end', () => {
                         const loc = resp.headers.location
+                        const ra = resp.headers['retry-after']
                         resolve({
                             status: resp.statusCode ?? 0,
                             location: Array.isArray(loc) ? loc[0] : loc,
+                            retryAfter: Array.isArray(ra) ? ra[0] : ra,
                             body: Buffer.concat(chunks).toString('utf8'),
                         })
                     })
@@ -541,9 +543,11 @@ async function singleProxiedGet(
                 resp.on('data', (c: Buffer) => chunks.push(c))
                 resp.on('end', () => {
                     const loc = resp.headers.location
+                    const ra = resp.headers['retry-after']
                     resolve({
                         status: resp.statusCode ?? 0,
                         location: Array.isArray(loc) ? loc[0] : loc,
+                        retryAfter: Array.isArray(ra) ? ra[0] : ra,
                         body: Buffer.concat(chunks).toString('utf8'),
                     })
                 })

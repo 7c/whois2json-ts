@@ -100,8 +100,8 @@ export class DomainRegistrar {
 
 export abstract class WhoisResultBase {
     public readonly domain: string;
-    // which protocol produced this result: 'rdap' or 'whois'. Set by the dispatcher.
-    public source?: 'rdap' | 'whois';
+    // which protocol produced this result: 'rdap', 'whois', or 'none'. Set by the dispatcher.
+    public source?: 'rdap' | 'whois' | 'none';
     constructor(
         domain: string,
         public readonly time: Date,
@@ -196,6 +196,7 @@ export class WhoisResultInvalid extends WhoisResultBase {
 
 export class WhoisResultError extends WhoisResultBase {
     public readonly errorKind?: 'caller' | 'registry' | 'domain' | 'unknown';
+    public readonly retryAfter?: number;
     constructor(
         domain: string,
         time: Date,
@@ -205,9 +206,11 @@ export class WhoisResultError extends WhoisResultBase {
         public readonly error: string,
         public readonly outcome : WhoisOutcome = WhoisOutcome.Error,
         errorKind?: 'caller' | 'registry' | 'domain' | 'unknown',
+        retryAfter?: number,
     ) {
         super(domain, time, raw, tld, whoisServer, outcome);
         if (errorKind) this.errorKind = errorKind;
+        if (retryAfter !== undefined) this.retryAfter = retryAfter;
     }
 }
 

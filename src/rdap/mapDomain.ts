@@ -91,8 +91,9 @@ export function mapRdapDomain(
 ): WhoisResult {
     const rawStatuses = (rdap.status ?? []).map((s) => s.toLowerCase())
 
-    // Some registries signal a registry-reserved name directly in status.
-    if (rawStatuses.some((s) => s === 'reserved')) {
+    // Some registries signal a registry-reserved name directly in status,
+    // or (e.g. Registro.br) via remarks on a stub 200 response with no events/nameservers.
+    if (rawStatuses.some((s) => s === 'reserved') || remarksIndicateReserved(rdap)) {
         return new WhoisResultReserved(domain, time, JSON.stringify(rdap), tld, rdapServer)
     }
 
@@ -122,6 +123,30 @@ export function mapRdapDomain(
     result.redacted = Array.isArray(rawRedacted) ? rawRedacted.length > 0 : null
     result.registrant = toRegistrant(rdap)
     return result
+}
+
+const RESERVED_REMARK_MARKERS = [
+    'domain reserved by',
+    'reserved by the registry',
+    'reserved name',
+    'domain is reserved',
+]
+
+function remarksIndicateReserved(rdap: RdapDomain): boolean {
+    if ((rdap.events?.length ?? 0) > 0 || (rdap.nameservers?.length ?? 0) > 0) return false
+    const remarks = (rdap as unknown as { remarks?: unknown }).remarks
+    if (!Array.isArray(remarks)) return false
+    const texts: string[] = []
+    for (const r of remarks) {
+        if (!r || typeof r !== 'object') continue
+        const rm = r as Record<string, unknown>
+        if (typeof rm.title === 'string') texts.push(rm.title)
+        if (Array.isArray(rm.description)) {
+            for (const d of rm.description) if (typeof d === 'string') texts.push(d)
+        }
+    }
+    const joined = texts.join('\n').toLowerCase()
+    return RESERVED_REMARK_MARKERS.some((m) => joined.includes(m))
 }
 
 const BLOCKED_404_MARKERS = [

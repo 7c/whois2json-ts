@@ -178,6 +178,7 @@ function planOne(input: string): Record<string, unknown> {
     const plan: Record<string, unknown> = { query: input, kind: 'domain', host, domain: parsed.domain, tld: parsed.tld }
     const ov = findServerOverride(parsed.domain)
     if (ov) {
+        if (ov.unsupported) { plan.source = 'none'; return plan }
         if (ov.rdapServer) { plan.source = 'rdap'; plan.server = ov.rdapServer; return plan }
         if (ov.whoisServer && hasWhoisRule(ov.rule ?? parsed.tld)) { plan.source = 'whois'; plan.server = ov.whoisServer; return plan }
     }

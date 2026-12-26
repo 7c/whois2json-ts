@@ -35,13 +35,15 @@ export interface ServerOverrideRule {
     whoisServer?: string
     rdapServer?: string
     rule?: string
+    unsupported?: boolean
+    errorKind?: 'caller' | 'registry' | 'domain' | 'unknown'
     note?: string
 }
 
-/** Longest-matching suffix override from rules/overrides.yaml (e.g. "ukserp.ac.uk" → overrides["ac.uk"]). */
+/** Longest-matching suffix override from rules/overrides.yaml (e.g. "ukserp.ac.uk" → overrides["ac.uk"], "police.uk" → overrides["police.uk"]). */
 export function findServerOverride(domain: string): ServerOverrideRule | null {
     const labels = domain.trim().replace(/\.$/, '').toLowerCase().split('.')
-    for (let i = 1; i < labels.length; i++) {
+    for (let i = 0; i < labels.length; i++) {
         const suffix = labels.slice(i).join('.')
         if (OVERRIDES[suffix]) return OVERRIDES[suffix]
     }
@@ -250,6 +252,16 @@ function fieldNameservers(raw: string, spec: Dict | undefined): string[] | null 
         const vals = sectionLines(raw, spec.section)
             .map((l) => transform(l.trim(), spec.transform))
             .filter((v) => v !== '')
+        return orNull(vals)
+    }
+    if (spec.regex) {
+        const re = new RegExp(spec.regex, 'gim')
+        const vals: string[] = []
+        let m: RegExpExecArray | null
+        while ((m = re.exec(raw)) !== null) {
+            const v = transform((m[1] ?? '').trim(), spec.transform)
+            if (v) vals.push(v)
+        }
         return orNull(vals)
     }
     return orNull(kvMulti(raw, spec.kvMulti).map((v) => transform(v, spec.transform)))

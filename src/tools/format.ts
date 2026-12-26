@@ -25,7 +25,7 @@ const KEY_ORDER = [
     'ageDays', 'expiresInDays', 'expiringSoon',
     'registrar', 'registrant', 'org', 'state', 'dnssec', 'redacted',
     'contacts', 'events', 'cidr', 'startAddress', 'endAddress', 'ipVersion',
-    'type', 'country', 'startAutnum', 'endAutnum', 'source', 'verify', 'error',
+    'type', 'country', 'startAutnum', 'endAutnum', 'source', 'verify', 'error', 'errorKind', 'retryAfter',
 ]
 const KEY_RANK = new Map<string, number>(KEY_ORDER.map((k, i) => [k, i]))
 

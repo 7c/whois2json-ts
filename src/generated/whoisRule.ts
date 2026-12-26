@@ -53,6 +53,7 @@ export interface DateSpec {
 
 export interface NameserversSpec {
   kvMulti?: string
+  regex?: string
   section?: Section
   transform?: Transform
   strategy?: string
